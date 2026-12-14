@@ -1,4 +1,10 @@
 
+"""Interactive command-line entry point for document extraction.
+
+Run from the project root with ``python src/main.py``. The program prompts
+for one document at a time and saves successful results under ``outputs/``.
+"""
+
 from processor import process_document
 from output_handler import save_result
 

@@ -1,24 +1,33 @@
 
+"""Serialize extraction results as JSON files in the outputs directory."""
+
 import os
 import uuid
 
 
 def save_result(data):
+    """Save one result or a list of page results to a uniquely named file.
+
+    PDF results are wrapped with ``total_pages`` and ``pages`` keys. The
+    output directory is created if needed; the chosen path is printed.
+    """
 
     os.makedirs("outputs", exist_ok=True)
 
-    # Convert a single result into a list
-    if not isinstance(data, list):
-        data = [data]
+    file_name = f"document_{uuid.uuid4().hex[:8]}.json"
+    file_path = os.path.join("outputs", file_name)
 
-    # Save each extracted result separately
-    for index, item in enumerate(data):
+    if isinstance(data, list):
+        output_data = {
+            "total_pages": len(data),
+            "pages": [item.model_dump() for item in data]
+        }
+    else:
+        output_data = data.model_dump()
 
-        file_name = f"document_{uuid.uuid4().hex[:8]}_page_{index + 1}.json"
+    import json
 
-        file_path = os.path.join("outputs", file_name)
+    with open(file_path, "w", encoding="utf-8") as file:
+        json.dump(output_data, file, indent=4, ensure_ascii=False)
 
-        with open(file_path, "w", encoding="utf-8") as file:
-            file.write(item.model_dump_json(indent=4))
-
-        print(f"Result saved to {file_path}")
+    print(f"Result saved to {file_path}")
