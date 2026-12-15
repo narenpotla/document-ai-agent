@@ -1,116 +1,84 @@
+"""Validate documents and route each page to the appropriate extractor."""
 
-"""Validate input documents and route images or PDF pages for extraction."""
+from pathlib import Path
+from threading import Lock
 
-import os
 import pymupdf
 
-from ai_engine import extract_document, extract_from_text
+from ai_engine import extract_from_text, extract_images
+
+MAX_IMAGES = 3
+MAX_BYTES = 10 * 1024 * 1024
+SIGNATURES = {
+    ".png": b"\x89PNG\r\n\x1a\n",
+    ".jpg": b"\xff\xd8\xff",
+    ".jpeg": b"\xff\xd8\xff",
+    ".pdf": b"%PDF-",
+}
+SUPPORTED_EXTENSIONS = tuple(SIGNATURES)
+_pdf_lock = Lock()  # PyMuPDF must not run concurrently in multiple threads.
 
 
-# Validate the input file
-def validate_file(file_path):
-    """Check existence, supported extension, size, and PDF page count.
-
-    Supported extensions are JPG, JPEG, PNG, and PDF. The maximum file size
-    is 10 MiB and PDFs may contain at most 10 pages. Returns ``True`` if the
-    checks pass; raises ``FileNotFoundError`` or ``ValueError`` otherwise.
-    """
-
-    if not os.path.exists(file_path):
-        raise FileNotFoundError("File not found.")
-
-    allowed_extensions = [".jpg", ".jpeg", ".png", ".pdf"]
-    extension = os.path.splitext(file_path)[1].lower()
-
-    if extension not in allowed_extensions:
-        raise ValueError("Unsupported file format.")
-
-    # Maximum file size: 10 MB
-    max_size = 10 * 1024 * 1024
-
-    if os.path.getsize(file_path) > max_size:
-        raise ValueError("File exceeds 10 MB limit.")
-
-    # Maximum PDF pages: 10
-    if extension == ".pdf":
-
-        document = pymupdf.open(file_path)
-
+def process_pdf(data):
+    results = []
+    with _pdf_lock, pymupdf.open(stream=data, filetype="pdf") as document:
+        if document.needs_pass or not len(document):
+            raise ValueError("Provide a non-empty PDF without password protection.")
         if len(document) > 10:
-            document.close()
             raise ValueError("PDF cannot contain more than 10 pages.")
 
-        document.close()
-
-    return True
-
-
-# Process each page of a PDF individually
-def process_pdf(file_path):
-    """Extract one ``ExtractedData`` result for each page of a PDF.
-
-    Pages with selectable text use text extraction. Pages without text are
-    rendered to temporary PNG files and handled by the image extraction path.
-    """
-
-    document = pymupdf.open(file_path)
-    results = []
-
-    try:
-
-        for page_number, page in enumerate(document):
-
+        for page in document:
             text = page.get_text().strip()
-
-            # If selectable text exists, extract from text
             if text:
-
-                result = extract_from_text(text)
-
-            # Otherwise, treat the page as a scanned image
+                results.append(extract_from_text(text))
             else:
-
-                pix = page.get_pixmap(dpi=150)
-
-                image_path = (
-                    f"uploads/temp_page_{page_number + 1}.png"
-                )
-
-                try:
-
-                    pix.save(image_path)
-                    result = extract_document(image_path)
-
-                finally:
-
-                    if os.path.exists(image_path):
-                        os.remove(image_path)
-
-            results.append(result)
-
-    finally:
-
-        document.close()
-
+                png = page.get_pixmap(dpi=150).tobytes("png")
+                results.append(extract_images([(png, "image/png")]))
     return results
 
 
-# Main document processing function
-def process_document(file_path):
-    """Validate and process a supported image or PDF.
+def process_document(file_paths):
+    """Accept a single local path or a desktop picker selection."""
+    paths = [file_paths] if isinstance(file_paths, (str, Path)) else file_paths
+    validate_selection(paths)
+    uploads = []
+    for filename in paths:
+        path = Path(filename)
+        with path.open("rb") as file:
+            uploads.append((path.name, file.read(MAX_BYTES + 1)))
+    return process_uploads(uploads)
 
-    Returns one ``ExtractedData`` object for images, or a list of those
-    objects (one per page) for PDFs.
-    """
 
-    validate_file(file_path)
+def validate_selection(names):
+    if not 1 <= len(names) <= MAX_IMAGES:
+        raise ValueError("Select one to three images or a single PDF.")
+    if len(names) > 1 and any(Path(name).suffix.lower() == ".pdf" for name in names):
+        raise ValueError("Upload a PDF separately from other files.")
 
-    extension = os.path.splitext(file_path)[1].lower()
 
-    # Process PDF documents
-    if extension == ".pdf":
+def validate_file(filename, data):
+    """Validate the filename and file header before sending any content."""
+    extension = Path(filename).suffix.lower()
+    if extension not in SUPPORTED_EXTENSIONS:
+        raise ValueError("Unsupported file format. Select a PNG, JPG, JPEG, or PDF file.")
+    if len(data) > MAX_BYTES:
+        raise ValueError("File exceeds 10 MB limit.")
+    if not data.startswith(SIGNATURES[extension]):
+        raise ValueError("File is empty or its content does not match its extension.")
 
-        return process_pdf(file_path)
+    return extension
 
-    # Process JPG, JPEG and PNG images
-    return extract_document(file_path)
+
+def process_uploads(uploads):
+    """Validate the entire selection before sending any images to OpenRouter."""
+    validate_selection([name for name, _ in uploads])
+    extensions = [validate_file(name, data) for name, data in uploads]
+    if extensions[0] == ".pdf":
+        try:
+            return process_pdf(uploads[0][1])
+        except pymupdf.FileDataError as error:
+            raise ValueError("Cannot read this PDF.") from error
+    return extract_images([
+        (data, "image/png" if ext == ".png" else "image/jpeg")
+        for (_, data), ext in zip(uploads, extensions)
+    ])

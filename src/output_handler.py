@@ -1,6 +1,7 @@
 
 """Serialize extraction results as JSON files in the outputs directory."""
 
+import json
 import os
 import uuid
 
@@ -24,8 +25,6 @@ def save_result(data):
         }
     else:
         output_data = data.model_dump()
-
-    import json
 
     with open(file_path, "w", encoding="utf-8") as file:
         json.dump(output_data, file, indent=4, ensure_ascii=False)

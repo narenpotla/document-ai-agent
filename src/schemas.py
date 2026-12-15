@@ -1,7 +1,22 @@
 """Pydantic models describing the structured extraction response."""
 
-from pydantic import BaseModel
+from datetime import date
 from typing import Optional
+
+from pydantic import BaseModel, model_validator
+
+
+def calculate_age(dob: str, today: date) -> Optional[int]:
+    """Return completed years for a valid, non-future YYYY-MM-DD date."""
+    try:
+        birth = date.fromisoformat(dob)
+    except ValueError:
+        return None
+    if birth > today or birth.isoformat() != dob:
+        return None
+
+    before_birthday = (today.month, today.day) < (birth.month, birth.day)
+    return today.year - birth.year - before_birthday
 
 
 class Address(BaseModel):
@@ -23,5 +38,15 @@ class ExtractedData(BaseModel):
     sex: Optional[str] = None
     age: Optional[int] = None
     date_of_birth: Optional[str] = None
+    phone_number: Optional[str] = None
     address: Address = Address()
     id_number: Optional[str] = None
+
+    @model_validator(mode="before")
+    @classmethod
+    def derive_age(cls, data):
+        if isinstance(data, dict) and isinstance(data.get("date_of_birth"), str):
+            age = calculate_age(data["date_of_birth"], date.today())
+            if age is not None:
+                return {**data, "age": age}
+        return data

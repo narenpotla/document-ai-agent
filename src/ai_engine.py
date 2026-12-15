@@ -1,4 +1,3 @@
-
 """OpenRouter integration for extracting structured data from documents.
 
 Image inputs are sent as base64 data URLs; text extracted from PDF pages is
@@ -6,9 +5,10 @@ sent as text. Responses are parsed as JSON and validated with
 ``schemas.ExtractedData`` before they leave this module.
 """
 
-import os
 import base64
 import json
+import os
+from functools import cache
 
 from dotenv import load_dotenv
 from openai import (
@@ -21,26 +21,33 @@ from openai import (
 from schemas import ExtractedData
 
 
-# Load API key from .env
-load_dotenv()
-
-api_key = os.getenv("OPENROUTER_API_KEY")
-
-if not api_key:
-    raise ValueError("OPENROUTER_API_KEY not found in .env file")
-
-
-# Connect to OpenRouter
-client = OpenAI(
-    base_url="https://openrouter.ai/api/v1",
-    api_key=api_key
-)
-
-
 MODEL = "nvidia/nemotron-3.5-super-vl:free"
 
 
-# Convert AI response into validated data
+class PatientMismatch(ValueError):
+    """The model identified different people in the same image set."""
+
+
+PROMPT = f"""Extract the document fields using exactly this JSON structure:
+{ExtractedData().model_dump_json(indent=2)}
+
+Return only valid JSON. Use null for missing information. Do not guess.
+Use YYYY-MM-DD for date_of_birth. Only report age if printed, as an integer.
+For phone_number, copy the person's own phone number as a string exactly as printed.
+Preserve country codes, leading zeros and spacing. Use null if ownership is unclear.
+"""
+
+
+@cache
+def get_client():
+    """Initialize OpenRouter only when a document needs extraction."""
+    load_dotenv()
+    api_key = os.getenv("OPENROUTER_API_KEY")
+    if not api_key:
+        raise RuntimeError("OPENROUTER_API_KEY not found in .env file")
+    return OpenAI(base_url="https://openrouter.ai/api/v1", api_key=api_key)
+
+
 def parse_ai_response(response_text):
     """Parse model output JSON and validate it against ``ExtractedData``.
 
@@ -49,23 +56,25 @@ def parse_ai_response(response_text):
     """
 
     try:
-        response_text = response_text.strip()
+        response_text = (response_text or "").strip()
 
         # Remove Markdown code fences if present
         if response_text.startswith("```"):
-            response_text = response_text.split("\n", 1)[1]
+            response_text = response_text.partition("\n")[2]
             response_text = response_text.rsplit("```", 1)[0]
 
         data = json.loads(response_text)
-
+        if isinstance(data, dict) and data.get("different_patients") is True:
+            raise PatientMismatch("The images appear to show different patients. Select one patient's documents.")
         return ExtractedData.model_validate(data)
 
-    except (json.JSONDecodeError, ValueError) as error:
+    except PatientMismatch:
+        raise
+    except ValueError as error:
         raise ValueError(f"Invalid AI response: {error}")
 
 
-# Handle API errors
-def make_ai_request(messages):
+def make_ai_request(content):
     """Send chat messages to the configured OpenRouter model.
 
     Converts common OpenAI client failures into readable ``RuntimeError``
@@ -73,13 +82,20 @@ def make_ai_request(messages):
     """
 
     try:
-        response = client.chat.completions.create(
+        response = get_client().chat.completions.create(
             model=MODEL,
-            messages=messages,
+            messages=[{"role": "user", "content": content}],
             timeout=60
         )
 
-        return response.choices[0].message.content
+        if not response.choices:
+            raise RuntimeError("AI returned no results.")
+        return parse_ai_response(response.choices[0].message.content)
+
+    except PatientMismatch:
+        raise
+    except ValueError as error:
+        raise RuntimeError("Invalid AI response.") from error
 
     except RateLimitError:
         raise RuntimeError(
@@ -97,111 +113,22 @@ def make_ai_request(messages):
         )
 
 
-# Extract information from an image
-def extract_document(image_path):
-    """Extract identity and address data from an image file path."""
-
-    with open(image_path, "rb") as image_file:
-        image_data = base64.b64encode(
-            image_file.read()
-        ).decode("utf-8")
-
-    messages = [
-        {
-            "role": "user",
-            "content": [
-                {
-                    "type": "text",
-                    "text": """
-Extract information using exactly this JSON structure:
-
-{
-    "name": null,
-    "sex": null,
-    "age": null,
-    "date_of_birth": null,
-    "address": {
-        "full_address": null,
-        "house_number": null,
-        "street": null,
-        "area": null,
-        "city": null,
-        "district": null,
-        "state": null,
-        "country": null,
-        "pin_code": null
-    },
-    "id_number": null
-}
-
-Rules:
-- Age must be an integer, not text.
-- Date of birth must be in YYYY-MM-DD format.
-- Use exactly these field names.
-- Use null when information is unavailable.
-- Do not guess or infer missing information.
-- Return only valid JSON.
+def extract_images(images):
+    """Send all views of one patient's documents in a single model request."""
+    prompt = PROMPT
+    if len(images) > 1:
+        prompt += """
+Review every image, including front and back views. Return ONE combined patient object.
+Use complementary information across images. Do not mix different people's details.
+If images appear to belong to different patients, return only {"different_patients": true}.
+For conflicting values for the same person, leave the field null. Never guess.
 """
-                },
-                {
-                    "type": "image_url",
-                    "image_url": {
-                        "url": f"data:image/jpeg;base64,{image_data}"
-                    }
-                }
-            ]
-        }
-    ]
-
-    result = make_ai_request(messages)
-
-    return parse_ai_response(result)
+    content = [{"type": "text", "text": prompt}]
+    for data, mime_type in images:
+        encoded = base64.b64encode(data).decode("ascii")
+        content.append({"type": "image_url", "image_url": {"url": f"data:{mime_type};base64,{encoded}"}})
+    return make_ai_request(content)
 
 
-# Extract information from text-based PDFs
 def extract_from_text(document_text):
-    """Extract identity and address data from selectable document text."""
-
-    messages = [
-        {
-            "role": "user",
-            "content": f"""
-Extract information from this document.
-
-Return JSON using exactly this structure:
-
-{{
-    "name": null,
-    "sex": null,
-    "age": null,
-    "date_of_birth": null,
-    "address": {
-        "full_address": null,
-        "house_number": null,
-        "street": null,
-        "area": null,
-        "city": null,
-        "district": null,
-        "state": null,
-        "country": null,
-        "pin_code": null
-    },
-    "id_number": null
-}}
-
-Rules:
-- Age must be an integer.
-- Date of birth must be in YYYY-MM-DD format.
-- Use null for missing information.
-- Do not guess or infer missing information.
-- Return only valid JSON.
-
-Document:
-{document_text}
-"""
-        }
-    ]
-
-    result = make_ai_request(messages)
-
-    return parse_ai_response(result)
+    return make_ai_request(f"{PROMPT}\nDocument:\n{document_text}")
