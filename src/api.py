@@ -1,17 +1,38 @@
 from pathlib import Path
 
-from fastapi import FastAPI, HTTPException, UploadFile
+from fastapi import FastAPI, HTTPException, Request, UploadFile
+from fastapi.exceptions import RequestValidationError
+from fastapi.responses import JSONResponse
 from pydantic import BaseModel
 from sqlalchemy import text
 from sqlalchemy.exc import SQLAlchemyError
 
+from access import PortalAccess, access_options
 from database import get_engine
 from patients import router as patients_router
 from processor import MAX_BYTES, MAX_IMAGES, SUPPORTED_EXTENSIONS, process_uploads
 from schemas import ExtractedData
 
 app = FastAPI(title="Document AI Agent")
+app.add_middleware(PortalAccess, **access_options())
 app.include_router(patients_router)
+
+
+@app.exception_handler(RequestValidationError)
+async def validation_error(request, error):
+    # Do not echo submitted identifiers, addresses or file contents.
+    details = [{"msg": item["msg"], "type": item["type"]} for item in error.errors()]
+    return JSONResponse({"detail": details}, status_code=422)
+
+
+@app.exception_handler(SQLAlchemyError)
+async def database_error(request, error):
+    return JSONResponse({"detail": "Database unavailable."}, status_code=503)
+
+
+@app.get("/capabilities")
+def capabilities(request: Request):
+    return {"export": request.state.can_export, "extract": request.state.can_extract}
 
 
 class PDFResult(BaseModel):

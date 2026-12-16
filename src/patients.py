@@ -4,11 +4,11 @@ from datetime import date, datetime, time, timedelta, timezone
 from typing import Annotated
 from uuid import UUID, uuid4
 
-from fastapi import APIRouter, Depends, HTTPException, Query, Response
+from fastapi import APIRouter, Depends, HTTPException, Query, Request, Response
 from pydantic import BaseModel, ConfigDict, Field, field_validator, model_validator
 from sqlalchemy import JSON, DateTime, String, and_, func, or_, select, text
 from sqlalchemy.exc import IntegrityError
-from sqlalchemy.orm import DeclarativeBase, Mapped, Session, mapped_column
+from sqlalchemy.orm import DeclarativeBase, Mapped, Session, load_only, mapped_column
 
 from patient_export import HOSPITAL_TZ, export_patients
 from database import get_db, get_engine
@@ -152,7 +152,7 @@ class Filters(BaseModel):
     state: str = ""
     pin_code: str = ""
     country: str = ""
-    page: int = Field(1, ge=1)
+    page: int = Field(1, ge=1, le=1000000)
 
     @model_validator(mode="after")
     def check_ranges(self):
@@ -242,13 +242,20 @@ def search_patients(response: Response, filters: Annotated[Filters, Query()],
     query = filtered_patients(filters)
     count = db.scalar(query.with_only_columns(func.count(Patient.id)).order_by(None))
     response.headers["X-Total-Count"] = str(count)
+    query = query.options(load_only(
+        Patient.id, Patient.patient_uuid, Patient.name, Patient.date_of_birth,
+        Patient.sex, Patient.reported_age, Patient.created_at, Patient.updated_at,
+        raiseload=True,
+    ))
     return db.scalars(query.offset((filters.page - 1) * 30).limit(30)).all()
 
 
 @router.get("/export", response_class=Response)
 def download_patients(filters: Annotated[Filters, Query()], db: Session = Depends(get_db)):
     query = filtered_patients(filters).execution_options(yield_per=500)
-    return export_patients(db.scalars(query))
+    response = export_patients(db.scalars(query))
+    db.close()  # Release the connection before streaming to a slow client.
+    return response
 
 
 @router.get("/{patient_id}", response_model=Record)
@@ -257,8 +264,16 @@ def get_patient(patient_id: int, db: Session = Depends(get_db)):
 
 
 @router.put("/{patient_id}", response_model=Record)
-def update_patient(patient_id: int, data: Registration, db: Session = Depends(get_db)):
-    return save(db, find_patient(db, patient_id), data)
+def update_patient(patient_id: int, data: Registration, request: Request, db: Session = Depends(get_db)):
+    patient = db.get(Patient, patient_id, with_for_update=True)
+    if patient is None:
+        raise HTTPException(404, "Patient not found.")
+    version = request.headers.get("x-record-version")
+    if request.state.production and not version:
+        raise HTTPException(428, "Open the current patient record before editing.")
+    if version and patient.updated_at.isoformat() != version.replace("Z", "+00:00"):
+        raise HTTPException(409, "This record changed. Reopen it before saving your changes.")
+    return save(db, patient, data)
 
 
 if __name__ == "__main__":

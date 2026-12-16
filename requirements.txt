@@ -1,4 +1,6 @@
 openai
+pillow
+tzdata
 python-dotenv
 pydantic>=2
 pymupdf

@@ -34,11 +34,13 @@ import type { DocumentData, Form, Patient, Summary } from './patients'
 import { Filters, type Criteria } from './Filters'
 
 function Directory({
+  canExport,
   active,
   refresh,
   busy,
   open,
 }: {
+  canExport: boolean
   active?: number
   refresh: number
   busy: boolean
@@ -109,6 +111,7 @@ function Directory({
         )}
       </div>
       <Filters
+        canExport={canExport}
         term={term}
         values={filters}
         apply={(next) => updateSearch(term, next)}
@@ -198,6 +201,20 @@ function Directory({
 }
 
 export default function App() {
+  const [permissions, setPermissions] = useState({
+    export: false,
+    extract: false,
+  })
+  useEffect(() => {
+    const controller = new AbortController()
+    api
+      .get('/capabilities', { signal: controller.signal })
+      .then(({ data }) => setPermissions(data))
+      .catch(() => {
+        /* Restricted features stay hidden when access is unknown. */
+      })
+    return () => controller.abort()
+  }, [])
   const [form, setForm] = useState({ ...blank })
   const [current, select] = useState<Patient>()
   const [busy, working] = useState('')
@@ -280,6 +297,7 @@ export default function App() {
       const { data } = await api.post<DocumentData | { pages: DocumentData[] }>(
         '/extract',
         body,
+        { timeout: 360000 },
       )
       const docs = 'pages' in data ? data.pages : [data]
       setPages(docs)
@@ -310,7 +328,9 @@ export default function App() {
     alert()
     try {
       const { data } = current
-        ? await api.put<Patient>('/patients/' + current.id, payload(form))
+        ? await api.put<Patient>('/patients/' + current.id, payload(form), {
+            headers: { 'X-Record-Version': current.updated_at },
+          })
         : await api.post<Patient>('/patients', payload(form))
       replace(data)
       reload(refresh + 1)
@@ -379,6 +399,7 @@ export default function App() {
       </header>
       <main>
         <Directory
+          canExport={permissions.export}
           active={current?.id}
           refresh={refresh}
           busy={!!busy}
@@ -410,7 +431,7 @@ export default function App() {
           )}
           <form onSubmit={save} autoComplete="off">
             <fieldset disabled={!!busy}>
-              {!current && (
+              {!current && permissions.extract && (
                 <div className="upload">
                   <div className="art">
                     <ContactRound />

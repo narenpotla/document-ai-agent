@@ -1,6 +1,10 @@
 ﻿import axios from 'axios'
 
-export const api = axios.create({ baseURL: '/api' })
+export const api = axios.create({
+  baseURL: '/api',
+  headers: { 'X-Portal-Request': '1' },
+  timeout: 45000,
+})
 export const addressFields = {
   full_address: 'Full address',
   house_number: 'House number',
@@ -54,6 +58,7 @@ export type Patient = DocumentData & {
   patient_number: string
   patient_uuid: string
   created_at: string
+  updated_at: string
 }
 
 export function localDate() {

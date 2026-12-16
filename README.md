@@ -1,51 +1,42 @@
-# Document Extraction AI
+# Happy Hospitals reception portal
 
-Extract identity and address fields from JPG, JPEG, PNG, and PDF documents through a REST API or a desktop file picker. Both use OpenRouter and validate the extracted JSON with Pydantic.
+Register patients, search records, correct details and download filtered Excel files. React calls FastAPI through a same-origin proxy. PostgreSQL stores verified registration details. Document extraction is optional.
 
-## Requirements
+**Start here**
 
-- Python 3.10 or newer. Only the desktop picker needs Tkinter and a desktop session.
-- An OpenRouter API key with access to the configured model
-- The packages in `requirements.txt`
+[Deployment and rollback](DEPLOYMENT.md) · [Performance and security review](CODE_REVIEW.md) · [Frontend notes](frontend/README.md)
 
-## Setup
+## Reception workflow
 
-From the project root, create and activate a virtual environment, then install dependencies:
+1. Search by name, phone, document ID, patient number or UUID before registering. The directory shows 30 matches per page. Use **Filters** for registration date, city, sex and age. Dates include both endpoints in India Standard Time.
+2. Select **New patient** when viewing an existing record. Enter details manually or choose files if external AI is enabled. One to three images produce one patient draft. One PDF produces a draft per page. Select the intended page.
+3. Verify all fields. Only the name is mandatory. A provided document ID is unique after removing whitespace and converting to uppercase. The app cannot reliably detect duplicates without an ID. Confirm that the ID belongs to the patient.
+4. Select **Register patient** to save. The server generates a UUID and a display number. DOB determines completed years. In non-leap years, February 29 birthdays advance on March 1. Without DOB, a manually reported age stays fixed.
+5. Open a result to edit. If another user has saved a change, reopen the record and review it before retrying. **Export Excel** includes every matching page, with identifiers and contact details. A blank search exports the full directory. Store downloaded files only in approved locations.
+
+## Local development on Windows
+
+Use synthetic data. Development mode is unauthenticated. Never publish Vite or the development API. Use Python 3.11, Node 24 and PostgreSQL 16. Use a new virtual environment instead of copying a checked-in environment.
 
 ```powershell
 python -m venv .venv
 .\.venv\Scripts\Activate.ps1
-pip install -r requirements.txt
+python -m pip install -c constraints.txt -r requirements.txt
 ```
 
-Create a `.env` file in the project root and add your API key:
+For the existing project database on port 5433, check its status with `python scripts/local_db.py status`. If it is stopped, run `python scripts/local_db.py start`. To create a **new** development cluster with the standard Windows PostgreSQL 16 installation, run `python scripts/local_db.py setup` once. It creates a separate cluster at `%USERPROFILE%\.document-ai\postgres16`. Protect its admin password file and the root `.env`. Do not use this setup script on a deployment host.
 
-```dotenv
-OPENROUTER_API_KEY=your_openrouter_api_key
-```
+Alternatively, set `DATABASE_URL` in the root `.env` using the SQLAlchemy `postgresql+psycopg://` scheme. This takes precedence over `DB_HOST`, `DB_PORT`, `DB_NAME`, `DB_USER` and `DB_PASSWORD`. The optional `OPENROUTER_API_KEY` enables real calls in development. Missing credentials do not block manual registration.
 
-Keep `.env` private. Do not commit API keys or real identity documents.
-
-## PostgreSQL connection
-
-The API reads `DATABASE_URL` (using `postgresql+psycopg://`) or separate `DB_HOST`, `DB_PORT`, `DB_NAME`, `DB_USER` and `DB_PASSWORD` settings from the environment or root `.env`. Restart FastAPI after changes. Document extraction works independently of database availability.
-
-For a new Windows development installation with PostgreSQL 16 installed in Program Files, run `python scripts/local_db.py setup` once. This creates a local server at `127.0.0.1:5433`, database `hospital_db`, and role `hospital_app`. It appends generated app credentials to the ignored `.env`. Keep the database directory and administrator password file under `%USERPROFILE%\.document-ai\postgres16` private.
-
-The development server runs separately from the default PostgreSQL service. After reboot, run `python scripts/local_db.py start`. Use `python scripts/local_db.py status` to check it or `python scripts/local_db.py stop` to shut it down. Setup does not create patient tables or save extracted records.
-
-## Happy Hospitals reception portal
-
-Use synthetic records for local development. This portal has no staff authentication. Uploaded documents go to OpenRouter. Registering saves the reviewed fields, including any ID number entered, in PostgreSQL. The portal does not store the original upload.
-
-With PostgreSQL running and the Python environment active, initialize the table and run the backend from the project root.
+Run these commands in the activated environment. The first two commands initialize the schema and indexes with the database owner.
 
 ```powershell
 python src/patients.py
-python -m uvicorn api:app --app-dir src --no-access-log
+python scripts/indexes.py
+python -m uvicorn api:app --app-dir src --host 127.0.0.1 --no-access-log
 ```
 
-In another terminal, start the frontend.
+In another terminal, start the UI.
 
 ```powershell
 cd frontend
@@ -53,132 +44,59 @@ npm ci
 npm run dev
 ```
 
-Open [Happy Hospitals](http://localhost:5173). The Vite proxy forwards `/api` requests to FastAPI on port 8000. The production build needs the same proxy mapping. Type details manually or click **Choose files**. Select up to three images of the same patient together, or use **Add image** to add more. Click a filename to remove it. Click **Extract details** to send the selection to OpenRouter. PDFs must be uploaded individually. For a multi-page PDF, select the page to use. Review all fields before clicking **Register patient**. Only the name is required. A supplied ID number must be unique.
+Open [the portal](http://localhost:5173) or [local API docs](http://127.0.0.1:8000/docs). Restart the API after configuration or Python changes. The Vite proxy strips the leading `/api` from requests.
 
-Each patient has a stable UUIDv4 and a readable number such as `PAT-000001`. Run `python src/patients.py` on existing PostgreSQL installations to add UUIDs without changing the existing keys or patient numbers.
+## API contract
 
-The directory shows 30 matches per page. Search by name, phone, ID number, patient number or UUID. **Filters** combines the search text with all selected criteria. Date ranges include both endpoints in India Standard Time. City, district, state, PIN and country use exact matches ignoring case. Select a patient to edit their record, then use **Save changes**. Use **New patient** to return to registration.
-
-**Export Excel** downloads all matching records across pages, including IDs, UUIDs, contact details and addresses. With no filters or search text it exports all patients. Treat downloads as sensitive. Keep request query strings out of access logs because searches may include personal information.
-
-| Route | Purpose |
+| Backend path | Behavior |
 | --- | --- |
-| `POST /patients` | Register and generate a patient number |
-| `GET /patients?search=...` | Search or list recent registrations |
-| `GET /patients/export` | Download an Excel workbook with the same filters, ignoring pagination |
-| `GET /patients/{id}` | Read a complete record |
-| `PUT /patients/{id}` | Replace the editable fields |
+| GET /health | Process liveness |
+| GET /health/db | Runs SELECT 1 and reports 200 or 503 |
+| GET /capabilities | Whether the current staff member can export or use the extraction service |
+| POST /extract | Repeat multipart field `file` for each image. Returns a draft or a PDF object with `total_pages` and `pages` |
+| POST /patients | Creates a record and returns HTTP 201 |
+| GET /patients | Lists matching summaries with total count in `X-Total-Count` |
+| GET /patients/export | Uses the same search filters across all pages and returns an XLSX download |
+| GET /patients/{id} | Fetches a complete record by integer database ID |
+| PUT /patients/{id} | Replaces editable fields. Supply the record's original `updated_at` as `X-Record-Version` |
 
-Both list and export accept the same query parameters. For example, `/patients?city=Pune&sex=Female&min_age=18&registered_from=2026-01-01&registered_to=2026-01-31` finds adult women registered in January with Pune as their city. The list returns the matching count in `X-Total-Count`. Use `page=2` to request the next 30 records.
+Example search: `/patients?city=Pune&min_age=18&registered_from=2026-01-01&registered_to=2026-01-31&page=1`. Filters combine with AND. The backend retains additional filter fields in the local API docs. Search terms can be sensitive, so keep query strings out of logs.
 
-## Run the REST API
-
-From the project root with your virtual environment active, run
-
-```powershell
-python -m uvicorn api:app --app-dir src --reload
-```
-
-Open [Swagger UI](http://127.0.0.1:8000/docs), expand **POST /extract**, choose **Try it out**, select up to three images or one PDF and click **Execute**. This sends document content to OpenRouter. Use a synthetic test document for the first request.
-
-| Method | Route | Result |
-| --- | --- | --- |
-| GET | `/` | Welcome message |
-| GET | `/health` | Service status without calling OpenRouter |
-| GET | `/health/db` | Runs `SELECT 1` and returns 200 when connected or 503 when unavailable |
-| POST | `/extract` | One patient from 1–3 images or one PDF with per-page results. Repeat the multipart field `file` for each image. |
-
-Example request from a second PowerShell terminal
-
-```powershell
-curl.exe -F "file=@C:\path\to\example.pdf" http://127.0.0.1:8000/extract
-```
-
-The API returns JSON directly and skips the CLI's output files. Individual files over 10 MiB return 413. Unsupported extensions return 415. Missing files, mismatched file headers and PDFs over 10 pages return 422. Extraction service failures return 502.
-
-The development server runs locally without authentication. For a reception portal, call it from an authenticated backend, keep the OpenRouter key on the server and set a request size limit before multipart parsing. Check that sending the documents to OpenRouter is permitted before processing real records.
-
-## Run the desktop picker
-
-Start the interactive command-line program from the project root:
-
-```powershell
-python src/main.py
-```
-
-Enter **1** to open the file picker. Select one to three images of one patient or one PDF from any folder and click **Open** to start extraction. The program prints the extracted JSON and saves a copy in `outputs/`. Click **Cancel** to return to the menu without sending a document or creating an output file. Enter **2** to quit.
-
-Supported inputs are `.jpg`, `.jpeg`, `.png`, and `.pdf`. Files are limited to 10 MB, and PDFs are limited to 10 pages.
-
-## Processing flow
-
-1. `src/main.py` opens a multi-file picker or `src/api.py` accepts a multipart upload.
-2. `src/processor.py` checks the extension, file header, size and PDF page count.
-3. For images, `src/ai_engine.py` sends a base64 image to OpenRouter. For each PDF page, it sends selectable text when available; otherwise, it renders the page at 150 DPI and sends the resulting image.
-4. `src/ai_engine.py` parses the model's JSON response and validates it as `ExtractedData`.
-5. FastAPI returns JSON to the caller. In desktop mode, `src/output_handler.py` saves the JSON under `outputs/`.
-
-## Output fields
-
-Each extracted document or PDF page has this shape. Fields may be `null` when the source does not provide the information.
+Example registration payload
 
 ```json
 {
-  "name": null,
+  "name": "Example Patient",
   "sex": null,
+  "date_of_birth": "1995-06-15",
   "age": null,
-  "date_of_birth": null,
   "phone_number": null,
+  "id_number": null,
   "address": {
-    "full_address": null,
-    "house_number": null,
-    "street": null,
-    "area": null,
-    "city": null,
-    "district": null,
-    "state": null,
-    "country": null,
-    "pin_code": null
-  },
-  "id_number": null
+    "full_address": null, "house_number": null, "street": null,
+    "area": null, "city": "Pune", "district": null,
+    "state": null, "country": null, "pin_code": null
+  }
 }
 ```
 
-The app calculates `age` in completed years from `date_of_birth` (`YYYY-MM-DD`) using the computer's local date at extraction time. This overrides any printed age. For February 29 birthdays, age increases on March 1 in non-leap years. If the DOB is missing, invalid, or in the future, the app uses the printed age or `null`.
+## Extraction and local files
 
-`phone_number` is a string that preserves the printed formatting, including country codes and leading zeros. It defaults to `null` when the person's number is missing or unclear.
+Select JPEG or PNG still images up to 16 megapixels, or one PDF up to 10 pages. Each file must fit within 10 MiB. Text pages use selectable text. Pages without text render at 150 DPI. The processor limits text to 30,000 characters per page and rendered images to 10 MiB per page and 30 MiB combined. Check scanned content on mixed pages manually. A model-reported patient mismatch returns 422. Detection is best effort.
 
-An image selection produces one combined object. The model receives all images together and is instructed to leave conflicting values blank. A reported patient mismatch returns 422. Always verify that the images belong to the same person. A PDF produces an object with `total_pages` and a `pages` array, with one extraction result per page.
+The web API sends image content or PDF text to OpenRouter when requested. It does not save an original upload in the patient table. Temporary upload and export files may exist during processing. The standalone `python src/main.py` command requires Tkinter and **does** print and save extracted JSON in `outputs/`. It is separate from the portal and its access controls.
 
-## Project layout
+## Verification
 
-```text
-src/
-  api.py            FastAPI endpoints
-  database.py       PostgreSQL connection pool and request sessions
-  main.py           Interactive command-line interface
-  processor.py      Input validation and image/PDF routing
-  ai_engine.py      OpenRouter requests and response validation
-  schemas.py        Pydantic output models
-  output_handler.py JSON file persistence
-uploads/            Sample and user-provided files
-outputs/            Saved extraction results
+```powershell
+python -m unittest discover -s tests -v
+python scripts/benchmark.py
+cd frontend
+npm run lint
+npm run build
+npm audit
 ```
 
-Launch from the project root to keep saved JSON in the project's `outputs/` folder. Selected files stay in their original location.
+The tests use a temporary in-memory patient database and simulated AI responses. The benchmark requires an initialized PostgreSQL development database and creates 20,000 synthetic rows in a session-local temporary table. Run it off the production host.
 
-## Tests
-
-Install `httpx` for FastAPI's test client and run `python -m unittest discover -s tests -v` from the project root. The tests simulate OpenRouter responses.
-
-## Troubleshooting
-
-- If the picker won't open, run `python -m tkinter` from the same environment. A small test window should appear. On Windows, use the Python installer’s **Modify** option to enable **tcl/tk and IDLE** if needed.
-- **`OPENROUTER_API_KEY not found`**: check that `.env` is in the project root and contains the variable with that exact name.
-- **Unsupported format / size / page error**: use JPG, JPEG, PNG, or PDF; keep files at or below 10 MB and PDFs at or below 10 pages.
-- **Invalid AI response**: the model did not return JSON that matches the extraction schema. Retry with a clearer, higher-quality source document.
-- **API rate limit, timeout, or API error**: check OpenRouter access and retry later.
-
-## Privacy and accuracy
-
-Document images and extracted PDF text are sent to the configured OpenRouter model. Only process documents you are authorized to share with that service. The model may make mistakes; verify extracted values against the original document before relying on them.
+For common errors, see [operations and recovery](DEPLOYMENT.md).

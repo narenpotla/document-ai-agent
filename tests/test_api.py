@@ -74,7 +74,7 @@ class ApiTests(unittest.TestCase):
             self.assertEqual(response.json()['address']['city'], 'Pune')
             self.assertIsNone(response.json()['phone_number'])
             self.create.assert_called_once()
-            content = self.create.call_args.kwargs['messages'][0]['content']
+            content = self.create.call_args.kwargs['messages'][-1]['content']
             self.assertEqual(len(content), count + 1)
             for i, part in enumerate(content[1:]):
                 prefix, data = part['image_url']['url'].split(',')
@@ -82,7 +82,8 @@ class ApiTests(unittest.TestCase):
                 self.assertEqual(base64.b64decode(data), images[i][1])
 
     def test_batch_validation_and_mismatch(self):
-        image = ('file', ('front.jpg', bytes.fromhex('ffd8ff')))
+        with pymupdf.open() as pdf:
+            image = ('file', ('front.jpg', pdf.new_page(width=20, height=20).get_pixmap().tobytes("jpeg")))
         for batch in ([image] * 4, [image, ('file', ('back.png', b'wrong'))],
                       [image, ('file', ('x.pdf', b'%PDF-'))]):
             self.assertEqual(self.client.post('/extract', files=batch).status_code, 422)
@@ -108,8 +109,8 @@ class ApiTests(unittest.TestCase):
         for page in response.json()["pages"]:
             self.assertEqual(page["phone_number"], "+44 (0)20 7946 0100")
         first, second = self.create.call_args_list
-        self.assertIn("Example", first.kwargs["messages"][0]["content"])
-        self.assertEqual(second.kwargs["messages"][0]["content"][1]["type"], "image_url")
+        self.assertIn("Example", first.kwargs["messages"][-1]["content"])
+        self.assertEqual(second.kwargs["messages"][-1]["content"][1]["type"], "image_url")
 
     def test_invalid_uploads(self):
         with pymupdf.open() as pdf:

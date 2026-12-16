@@ -1,0 +1,40 @@
+services:
+  api:
+    build:
+      context: .
+      target: api
+    env_file: .env.production
+    environment:
+      PORTAL_MODE: production
+    restart: unless-stopped
+    read_only: true
+    security_opt: ["no-new-privileges:true"]
+    mem_limit: 2g
+    tmpfs:
+      - /tmp:size=512m,mode=1777
+    volumes:
+      - socket:/run/portal
+    healthcheck:
+      test: ["CMD","python","-c","import socket; s=socket.socket(socket.AF_UNIX); s.connect('/run/portal/api.sock'); s.close()"]
+      interval: 20s
+      timeout: 5s
+      retries: 3
+  gateway:
+    build:
+      context: .
+      target: gateway
+    ports:
+      - "${PORTAL_BIND:-127.0.0.1}:${PORTAL_PORT:-8443}:443"
+    restart: unless-stopped
+    depends_on:
+      api:
+        condition: service_healthy
+    volumes:
+      - socket:/run/portal:ro
+      - ./secrets:/etc/portal:ro
+    security_opt: ["no-new-privileges:true"]
+    mem_limit: 384m
+    tmpfs:
+      - /var/cache/nginx:size=192m
+volumes:
+  socket:

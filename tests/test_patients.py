@@ -53,6 +53,8 @@ class PatientTests(unittest.TestCase):
         updated = self.client.put(url, json={**self.patient, "name": "New Name"})
         self.assertEqual(updated.status_code, 200)
         self.assertEqual(updated.json()["patient_uuid"], uuid)
+        conflict = self.client.put(url, json=self.patient, headers={"X-Record-Version": "stale"})
+        self.assertEqual(conflict.status_code, 409)
         self.assertEqual(self.client.get(url).json()["name"], "New Name")
         self.assertEqual(self.client.get("/patients?search=example").json(), [])
 

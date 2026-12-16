@@ -26,7 +26,9 @@ def get_engine():
             database=os.getenv("DB_NAME", "hospital_db"),
         )
     return create_engine(
-        url, pool_pre_ping=True, connect_args={"connect_timeout": 5}, hide_parameters=True
+        url, pool_pre_ping=True, pool_timeout=5, pool_size=5, max_overflow=3,
+        connect_args={"connect_timeout": 5, "options": "-c statement_timeout=30000 -c lock_timeout=5000"},
+        hide_parameters=True
     )
 
 

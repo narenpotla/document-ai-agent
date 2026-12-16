@@ -10,12 +10,14 @@ import { api, localDate } from './patients'
 
 export type Criteria = Record<string, string>
 export function Filters({
+  canExport,
   values,
   apply,
   term,
   count,
   ready,
 }: {
+  canExport: boolean
   values: Criteria
   apply: (values: Criteria) => void
   term: string
@@ -69,6 +71,7 @@ export function Filters({
       const { data } = await api.get<Blob>('/patients/export', {
         params: { ...values, search: term.trim() },
         responseType: 'blob',
+        timeout: 180000,
       })
       if (!data.type.includes('spreadsheetml')) throw Error()
       const url = URL.createObjectURL(data)
@@ -111,14 +114,20 @@ export function Filters({
           <SlidersHorizontal />
           Filters{active.length ? ' (' + active.length + ')' : ''}
         </button>
-        <button
-          disabled={exporting || !ready || !count}
-          onClick={download}
-          title="Export all matching patients, including IDs and contact details"
-        >
-          {exporting ? <LoaderCircle className="spin" /> : <FileSpreadsheet />}
-          Export Excel
-        </button>
+        {canExport && (
+          <button
+            disabled={exporting || !ready || !count}
+            onClick={download}
+            title="Export all matching patients, including IDs and contact details"
+          >
+            {exporting ? (
+              <LoaderCircle className="spin" />
+            ) : (
+              <FileSpreadsheet />
+            )}
+            Export Excel
+          </button>
+        )}
       </div>
       {error && (
         <p role="alert" className="error">

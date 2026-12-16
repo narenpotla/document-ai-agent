@@ -1,9 +1,10 @@
 ﻿"""Generate a real Excel workbook for the complete filtered patient query."""
 from datetime import timezone
-from io import BytesIO
+from tempfile import SpooledTemporaryFile
 from zoneinfo import ZoneInfo
 
-from fastapi import HTTPException, Response
+from fastapi import HTTPException
+from fastapi.responses import StreamingResponse
 from xlsxwriter import Workbook
 
 HOSPITAL_TZ = ZoneInfo("Asia/Kolkata")
@@ -18,8 +19,7 @@ def local_time(timestamp):
     return timestamp.astimezone(HOSPITAL_TZ).replace(tzinfo=None)
 
 
-def export_patients(records):
-    output = BytesIO()
+def write_workbook(records, output):
     with Workbook(output, {"constant_memory": True, "strings_to_formulas": False,
                            "strings_to_urls": False}) as book:
         sheet = book.add_worksheet("Patients")
@@ -51,8 +51,24 @@ def export_patients(records):
                 fmt = timestamp if col in (2, 17) else day if col == 5 else None
                 sheet.write(row, col, value, fmt)
         sheet.autofilter(0, 0, row, len(headings) - 1)
-    return Response(
-        output.getvalue(),
+
+
+def export_patients(records):
+    output = SpooledTemporaryFile(max_size=2 * 1024 * 1024)
+    try:
+        write_workbook(records, output)
+        output.seek(0)
+    except Exception:
+        output.close()
+        raise
+
+    def chunks():
+        with output:
+            while chunk := output.read(65536):
+                yield chunk
+
+    return StreamingResponse(
+        chunks(),
         media_type="application/vnd.openxmlformats-officedocument.spreadsheetml.sheet",
         headers={"Content-Disposition": 'attachment; filename="patients.xlsx"',
                  "Cache-Control": "no-store"},

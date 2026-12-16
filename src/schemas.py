@@ -3,7 +3,7 @@
 from datetime import date
 from typing import Optional
 
-from pydantic import BaseModel, model_validator
+from pydantic import BaseModel, ConfigDict, Field, model_validator
 
 
 def calculate_age(dob: str, today: date) -> Optional[int]:
@@ -21,6 +21,7 @@ def calculate_age(dob: str, today: date) -> Optional[int]:
 
 class Address(BaseModel):
     """Optional components of a mailing or residential address."""
+    model_config = ConfigDict(str_max_length=512, str_strip_whitespace=True)
     full_address: Optional[str] = None
     house_number: Optional[str] = None
     street: Optional[str] = None
@@ -34,12 +35,13 @@ class Address(BaseModel):
 
 class ExtractedData(BaseModel):
     """Identity and address information extracted from one document page."""
+    model_config = ConfigDict(str_max_length=512, str_strip_whitespace=True)
     name: Optional[str] = None
     sex: Optional[str] = None
     age: Optional[int] = None
     date_of_birth: Optional[str] = None
     phone_number: Optional[str] = None
-    address: Address = Address()
+    address: Address = Field(default_factory=Address)
     id_number: Optional[str] = None
 
     @model_validator(mode="before")

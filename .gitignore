@@ -1,4 +1,13 @@
 .env
+.env.*
+!.env.example
+venv/
+uploads/
+secrets/
+*.pem
+*.key
+*.log
+release/
 .venv/
 __pycache__/
 outputs/

@@ -1,32 +1,10 @@
-# React + TypeScript + Vite
+# Reception frontend
 
-This template provides a minimal setup to get React working in Vite with HMR and some Oxlint rules.
+Use Node 24. Run `npm ci`, then `npm run dev` after starting FastAPI on localhost port 8000. Vite proxies `/api` to it. Use `npm run lint` and `npm run build` before packaging. The production gateway serves the compiled assets and proxies API calls through a private socket.
 
-Currently, two official plugins are available:
+- `src/App.tsx` owns the patient directory, file selection, editable draft and registration workflow.
+- `src/Filters.tsx` combines search criteria and downloads matching records.
+- `src/patients.ts` maps nested API records to form fields and configures the shared client.
+- `src/index.css` controls the responsive layout.
 
-- [@vitejs/plugin-react](https://github.com/vitejs/vite-plugin-react/blob/main/packages/plugin-react) uses [Oxc](https://oxc.rs)
-- [@vitejs/plugin-react-swc](https://github.com/vitejs/vite-plugin-react/blob/main/packages/plugin-react-swc) uses [SWC](https://swc.rs/)
-
-## React Compiler
-
-The React Compiler is not enabled on this template because of its impact on dev & build performances. To add it, see [this documentation](https://react.dev/learn/react-compiler/installation).
-
-## Expanding the Oxlint configuration
-
-If you are developing a production application, we recommend enabling type-aware lint rules by installing `tsrs` and editing `.oxlintrc.json`:
-
-```json
-{
-  "$schema": "./node_modules/oxlint/configuration_schema.json",
-  "plugins": ["react", "typescript", "oxc"],
-  "options": {
-    "typeAware": true
-  },
-  "rules": {
-    "react/rules-of-hooks": "error",
-    "react/only-export-components": ["warn", { "allowConstantExport": true }]
-  }
-}
-```
-
-See the [Oxlint rules documentation](https://oxc.rs/docs/guide/usage/linter/rules) for the full list of rules and categories.
+Keep credentials out of browser configuration. The server enforces permissions independently of button visibility. See the [project guide](../README.md) for the server and [deployment runbook](../DEPLOYMENT.md) for HTTPS and staff setup.
